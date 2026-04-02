@@ -38,6 +38,10 @@ wheels/
 *.index
 data/
 
+# Drop video files here for ingest; keep folder via .gitkeep
+input/*
+!input/.gitkeep
+
 # Testing / coverage
 .pytest_cache/
 .coverage

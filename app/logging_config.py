@@ -1,3 +1,6 @@
+"""One-shot stdout logging setup for API and workers."""
+from __future__ import annotations
+
 import logging
 import sys
 

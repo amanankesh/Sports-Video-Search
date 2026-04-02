@@ -1,3 +1,6 @@
+"""Application settings from environment and optional ``.env`` (cached via ``get_settings()``)."""
+from __future__ import annotations
+
 from functools import lru_cache
 from typing import Literal, Optional
 
@@ -6,6 +9,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    """All runtime configuration; env vars use the names documented in ``.env.example``."""
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
@@ -32,6 +37,9 @@ class Settings(BaseSettings):
     )
     create_tables_on_startup: bool = False
 
+    # Local video source directory (ingest registers files here as Clip rows)
+    video_input_dir: str = Field(default="./input", validation_alias="VIDEO_INPUT_DIR")
+
     # FAISS persistence (index + metadata JSON sidecar)
     faiss_index_path: str = "./data/faiss.index"
     faiss_metadata_path: str = "./data/faiss_metadata.json"
@@ -53,4 +61,5 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
+    """Process-wide cached settings (reload requires a new process)."""
     return Settings()

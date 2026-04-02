@@ -28,10 +28,12 @@ services:
       CREATE_TABLES_ON_STARTUP: "true"
       FAISS_INDEX_PATH: /app/data/faiss.index
       FAISS_METADATA_PATH: /app/data/faiss_metadata.json
+      VIDEO_INPUT_DIR: /app/input
       # Optional: mount a service account JSON and set this to /secrets/sa.json
       GOOGLE_APPLICATION_CREDENTIALS: ${GOOGLE_APPLICATION_CREDENTIALS:-}
     volumes:
       - faiss_data:/app/data
+      - ./input:/app/input:ro
     depends_on:
       db:
         condition: service_healthy

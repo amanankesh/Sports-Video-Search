@@ -1,3 +1,6 @@
+"""SQLAlchemy ORM models for clip metadata stored in Postgres."""
+from __future__ import annotations
+
 import uuid
 from datetime import datetime
 
@@ -8,6 +11,8 @@ from app.db.base import Base
 
 
 class Clip(Base):
+    """One searchable video clip: editorial fields, optional URI (local ``file://`` or cloud)."""
+
     __tablename__ = "clips"
 
     id: Mapped[str] = mapped_column(
@@ -21,6 +26,7 @@ class Clip(Base):
     competition: Mapped[str | None] = mapped_column(String(256), nullable=True)
     season_year: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     action_type: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    # Human / ML-assigned ranking signals (0–1) used in ``ranking.compute_score``
     action_score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     visual_quality: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     context_score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)

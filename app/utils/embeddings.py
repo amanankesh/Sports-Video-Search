@@ -1,3 +1,6 @@
+"""Vertex AI text embeddings and helpers for FAISS (L2-normalized cosine via inner product)."""
+from __future__ import annotations
+
 import logging
 from typing import Sequence
 
@@ -30,10 +33,12 @@ def embed_texts(texts: Sequence[str]) -> list[list[float]]:
 
 
 def embed_text(text: str) -> list[float]:
+    """Single-string convenience wrapper around ``embed_texts``."""
     return embed_texts([text])[0]
 
 
 def l2_normalize(vec: list[float]) -> np.ndarray:
+    """Unit vector for cosine similarity as dot product after ``faiss.normalize_L2``."""
     a = np.array(vec, dtype=np.float32)
     n = np.linalg.norm(a)
     if n == 0:

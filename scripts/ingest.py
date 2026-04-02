@@ -3,9 +3,14 @@ Build / refresh the FAISS index from clip rows in PostgreSQL.
 
 Run from repo root:
   PYTHONPATH=. python scripts/ingest.py
-  PYTHONPATH=. python scripts/ingest.py --seed   # insert demo cricket clips first
+  PYTHONPATH=. python scripts/ingest.py --seed              # demo rows (if DB empty)
+  PYTHONPATH=. python scripts/ingest.py --from-input        # register videos under ./input
+  PYTHONPATH=. python scripts/ingest.py --from-input --seed # both, then index
 
-Requires: DATABASE_URL, GOOGLE_CLOUD_PROJECT, ADC for Vertex embeddings.
+Put source videos in the **input** folder (see VIDEO_INPUT_DIR / ./input). Supported extensions:
+.mp4, .mov, .mkv, .webm, .avi, .m4v, .mpeg, .mpg (recursive scan).
+
+Requires: DATABASE_URL, GOOGLE_CLOUD_PROJECT, ADC for Vertex embeddings (for embeddings only).
 """
 
 from __future__ import annotations
@@ -23,8 +28,102 @@ if str(_ROOT) not in sys.path:
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
 _log = logging.getLogger("ingest")
 
+_VIDEO_SUFFIXES = frozenset({".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".mpeg", ".mpg"})
+
+
+def _resolve_video_input_dir() -> Path:
+    """Absolute path to ``VIDEO_INPUT_DIR`` (relative paths are resolved from repo root)."""
+    from app.config import get_settings
+
+    p = Path(get_settings().video_input_dir)
+    if p.is_absolute():
+        return p.resolve()
+    return (_ROOT / p).resolve()
+
+
+def _human_title(stem: str) -> str:
+    """Filename stem → display title (bounded to ORM column length)."""
+    t = stem.replace("_", " ").replace("-", " ").strip()
+    return (t[:512] if t else "clip")[:512]
+
+
+def sync_clips_from_input_folder() -> tuple[int, int]:
+    """Create Clip rows for videos under VIDEO_INPUT_DIR. Skips files already registered (same file URI)."""
+    from sqlalchemy import select
+
+    from app.db.orm import Clip
+    from app.db.session import SessionLocal
+
+    input_dir = _resolve_video_input_dir()
+    if not input_dir.is_dir():
+        _log.warning("VIDEO_INPUT_DIR is not a directory: %s — create it or set VIDEO_INPUT_DIR.", input_dir)
+        return (0, 0)
+
+    db = SessionLocal()
+    added = 0
+    skipped = 0
+    try:
+        files = sorted(
+            p
+            for p in input_dir.rglob("*")
+            if p.is_file() and p.suffix.lower() in _VIDEO_SUFFIXES
+        )
+        for path in files:
+            # Dedupe re-ingest: same file URI means same row
+            uri = path.resolve().as_uri()
+            existing = db.scalar(select(Clip).where(Clip.source_uri == uri))
+            if existing:
+                skipped += 1
+                continue
+            try:
+                rel = path.relative_to(input_dir)
+            except ValueError:
+                rel = Path(path.name)
+            title = _human_title(path.stem)
+            description = f"Cricket clip from local file (input folder): {rel.as_posix()}"
+            db.add(
+                Clip(
+                    title=title,
+                    description=description,
+                    sport="cricket",
+                    player=None,
+                    team=None,
+                    competition=None,
+                    season_year=None,
+                    action_type=None,
+                    action_score=0.5,
+                    visual_quality=0.5,
+                    context_score=0.5,
+                    engagement=0.5,
+                    completeness=0.5,
+                    source_uri=uri,
+                )
+            )
+            added += 1
+        if added:
+            db.commit()
+            _log.info(
+                "Registered %s new video(s) from %s (%s already in database)",
+                added,
+                input_dir,
+                skipped,
+            )
+        else:
+            db.rollback()
+            if files:
+                _log.info("No new videos added; %s file(s) already in database (%s)", len(files), input_dir)
+            else:
+                _log.info("No video files found under %s", input_dir)
+        return (added, skipped)
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
 
 def _seed_demo_clips() -> int:
+    """Insert demo rows only when ``clips`` is empty (idempotent for non-empty DB)."""
     from sqlalchemy import func, select
 
     from app.db.orm import Clip
@@ -104,6 +203,7 @@ def _seed_demo_clips() -> int:
 
 
 def _row_to_index_item(row) -> dict:
+    """Clip ORM row → metadata dict stored alongside FAISS row id."""
     return {
         "id": row.id,
         "title": row.title,
@@ -125,11 +225,13 @@ def _row_to_index_item(row) -> dict:
 
 
 def _embedding_text(row) -> str:
+    """Text blob sent to Vertex for one vector per clip (keep in sync with search semantics)."""
     parts = [row.title or "", row.description or "", row.sport or "", row.player or "", row.action_type or ""]
     return " ".join(p for p in parts if p).strip() or (row.title or "clip")
 
 
-def ingest(*, seed: bool = False) -> None:
+def ingest(*, seed: bool = False, from_input: bool = False) -> None:
+    """Optional seed/input registration, then embed all clips and write FAISS + sidecar."""
     from sqlalchemy import select
 
     from app.db.base import Base
@@ -146,6 +248,8 @@ def ingest(*, seed: bool = False) -> None:
     try:
         if seed:
             _seed_demo_clips()
+        if from_input:
+            sync_clips_from_input_folder()
         rows = list(db.scalars(select(Clip)).all())
         if not rows:
             _log.warning("No clips in database; nothing to index.")
@@ -163,8 +267,13 @@ def ingest(*, seed: bool = False) -> None:
 def main() -> None:
     p = argparse.ArgumentParser(description="Ingest clips into FAISS from Postgres")
     p.add_argument("--seed", action="store_true", help="Insert demo sports clips before indexing")
+    p.add_argument(
+        "--from-input",
+        action="store_true",
+        help="Register video files from VIDEO_INPUT_DIR (default ./input) then index",
+    )
     args = p.parse_args()
-    ingest(seed=args.seed)
+    ingest(seed=args.seed, from_input=args.from_input)
 
 
 if __name__ == "__main__":

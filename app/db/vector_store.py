@@ -1,6 +1,11 @@
+"""FAISS index + JSON sidecar for semantic clip search (inner product on L2-normalized embeddings).
+
+Loaded once at app startup; rebuilt offline via ``scripts/ingest`` / ``rebuild_index``.
+"""
+from __future__ import annotations
+
 import json
 import logging
-import re
 import threading
 from pathlib import Path
 from typing import Any
@@ -13,8 +18,10 @@ from app.utils.embeddings import embed_text, l2_normalize
 
 _log = logging.getLogger(__name__)
 
+# Serialize load/search vs ingest rebuild (index is read-mostly after startup).
 _lock = threading.RLock()
 _index: faiss.Index | None = None
+# Parallel list to FAISS row order: metadata[i] matches vector i.
 _metadata: list[dict[str, Any]] = []
 
 

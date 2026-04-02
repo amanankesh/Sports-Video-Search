@@ -1,3 +1,6 @@
+"""SQLAlchemy engine and session factory (connection pool tuned for API + ingest)."""
+from __future__ import annotations
+
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -18,6 +21,7 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
 def get_db():
+    """FastAPI dependency pattern (yield session); unused by current routes but ready for DI."""
     db = SessionLocal()
     try:
         yield db

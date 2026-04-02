@@ -1,3 +1,6 @@
+"""Lazy Vertex AI init and cached handles for text embeddings (ingest/query) and Gemini (parse/summarize)."""
+from __future__ import annotations
+
 import logging
 from typing import Optional
 
@@ -15,6 +18,7 @@ _generative_model: Optional[GenerativeModel] = None
 
 
 def ensure_vertex_initialized() -> None:
+    """Idempotent ``vertexai.init``; no-op if ``GOOGLE_CLOUD_PROJECT`` is missing."""
     global _initialized
     if _initialized:
         return
@@ -34,6 +38,7 @@ def ensure_vertex_initialized() -> None:
 
 
 def get_embedding_model() -> TextEmbeddingModel:
+    """Singleton ``TextEmbeddingModel`` (``VERTEX_EMBEDDING_MODEL`` / settings)."""
     global _embedding_model
     ensure_vertex_initialized()
     settings = get_settings()
@@ -43,6 +48,7 @@ def get_embedding_model() -> TextEmbeddingModel:
 
 
 def get_generative_model() -> GenerativeModel:
+    """Singleton ``GenerativeModel`` (``VERTEX_GEMINI_MODEL`` / settings)."""
     global _generative_model
     ensure_vertex_initialized()
     settings = get_settings()
@@ -52,5 +58,6 @@ def get_generative_model() -> GenerativeModel:
 
 
 def vertex_configured() -> bool:
+    """True when a GCP project id is present (required before any Vertex API call)."""
     settings = get_settings()
     return bool(settings.gcp_project)

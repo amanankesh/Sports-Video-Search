@@ -1,3 +1,6 @@
+"""Natural-language summary of top search hits via Vertex Gemini (optional if project unset)."""
+from __future__ import annotations
+
 import logging
 
 from app.services.vertex_ai_client import get_generative_model, vertex_configured
@@ -6,6 +9,7 @@ _log = logging.getLogger(__name__)
 
 
 def generate_response(query: str, results: list[dict]) -> str:
+    """Turn ranked clip metadata into a short answer for the user."""
     if not results:
         return "No matching clips found for this query."
 

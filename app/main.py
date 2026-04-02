@@ -1,3 +1,6 @@
+"""FastAPI entry: lifespan wiring, CORS, routers, and safe handling of ``HTTPException``."""
+from __future__ import annotations
+
 import logging
 from contextlib import asynccontextmanager
 
@@ -19,6 +22,7 @@ _log = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    """Startup: logging, settings, Vertex init, FAISS load, optional ``create_all``."""
     configure_logging()
     get_settings()
     ensure_vertex_initialized()
@@ -56,6 +60,7 @@ app.include_router(search_router)  # backward compatible /search
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
+    # Preserve FastAPI HTTPException bodies; log and mask everything else as 500.
     if isinstance(exc, HTTPException):
         return JSONResponse(
             status_code=exc.status_code,

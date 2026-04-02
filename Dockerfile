@@ -15,6 +15,7 @@ RUN pip install --upgrade pip && pip install -r requirements.txt
 
 COPY app ./app
 COPY scripts ./scripts
+COPY prompt ./prompt
 
 RUN useradd -r -u 10001 appuser && chown -R appuser:appuser /app
 USER appuser

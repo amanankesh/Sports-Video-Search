@@ -4,7 +4,7 @@ Hybrid **semantic + structured** search over sports clips: **Vertex AI** (Gemini
 
 ## Architecture
 
-1. **Query understanding** — Vertex Gemini extracts facets (`sport`, `player`, `team`, `action`, `competition`, `year`, `intent`, `keywords`) as JSON. If Vertex is unavailable, a small **rule-based** parser is used.
+1. **Query understanding** — Vertex Gemini extracts facets as JSON using the prompt in **`prompt/query_parser_prompt.txt`**. If Vertex is disabled, misconfigured, or errors, **empty facets** are returned (vector search still runs on the raw query).
 2. **Retrieval** — Postgres applies structured filters when facets are present; FAISS returns top‑K by embedding similarity. Results are **deduped** by clip `id`.
 3. **Ranking** — Weighted blend of editorial signals (`action_score`, `visual_quality`, etc.), **vector similarity**, and **facet match bonuses**.
 4. **Answer** — Vertex Gemini summarizes the top hits in neutral, sports-appropriate language.
@@ -62,7 +62,7 @@ sequenceDiagram
 
   Client->>Search: GET /search?q=...
   Search->>Parser: parse_query(q)
-  Parser->>Vertex: optional Gemini (JSON facets)
+  Parser->>Vertex: Gemini + prompt/query_parser_prompt.txt
   Parser-->>Search: parsed dict
   Search->>Ret: retrieve_candidates(parsed)
   Ret->>PG: fetch_metadata(parsed)
@@ -82,15 +82,15 @@ sequenceDiagram
 
 ### 3. Query parsing branches (`app/services/query_parser.py`)
 
-- **Empty `q`** after strip → returns a dict of **`None`** / empty **`keywords`** and **`raw: ""`** (no Vertex call).
-- **Vertex path** (when **`VERTEX_QUERY_PARSER_ENABLED`** is true **and** **`vertex_configured()`** is true): **`_vertex_parse`** uses **`GenerativeModel.generate_content`** with **`response_mime_type="application/json"`**, then parses JSON into the facet dict and sets **`raw`** to the original query.
-- **Fallback**: on any Vertex error or when disabled / not configured, **`_rule_based_parse`** fills a smaller set of fields using substring / regex heuristics (e.g. **`kohli`**, **`cover drive`**, year).
+- **Empty `q`** after strip → returns **empty ontology fields** (empty arrays / strings) plus **`raw: ""`** (no Vertex call).
+- **LLM path** (when **`VERTEX_QUERY_PARSER_ENABLED`** is true **and** **`vertex_configured()`** is true): the full prompt is loaded from **`prompt/query_parser_prompt.txt`** (placeholder **`<<<USER_QUERY>>>`**). **`GenerativeModel.generate_content`** uses **`response_mime_type="application/json"`** and a **nested `response_schema`**: **`intent`**, **`entities`** (`players[]` with **`name`**, **`role`**, **`team`**, **`actions[]`** of **`type`**, **`modifier`**, **`object`**, **`outcome`**, **`position`**; **`ball`**; **`match_context`**), and **`filters`** (`time_range`, `event_type`, `video_type`). Action **`type`** uses the **fixed taxonomy** in the prompt. Validated as **`CricketQueryFacets`**; **`raw`** is always the original HTTP query for vector search.
+- **Fallback**: if Vertex is off, not configured, the prompt file is missing, or the call fails, **`parse_query`** returns **empty facets** with **`raw`** set so **FAISS** still runs on the raw string.
 
 ### 4. Retrieval branches
 
 **Structured (`app/db/postgres.py` — `fetch_metadata`)**
 
-- If **no** structured facet is present (**`sport`**, **`player`**, **`team`**, **`action`**, **`competition`**, or **`year`**), returns **`[]`** immediately (avoids unfiltered full-table reads).
+- If **no** usable structured facet is present (no **player/team/action** from **`entities`**, no **`filters.event_type` / `video_type`**, no year in **`filters.time_range`**, and no **ball** / **match_context** fields), returns **`[]`** immediately. When filters apply, rows are restricted to **`sport`** matching cricket.
 - Otherwise builds a **`select(Clip)`** with **`ILIKE`** filters and optional **`season_year`**, capped by **`VECTOR_SEARCH_TOP_K`** from settings, and maps each **`Clip`** row to a **dict** (including **`vector_similarity: 0`**).
 
 **Semantic (`app/db/vector_store.py` — `search_vectors`)**
@@ -107,10 +107,11 @@ sequenceDiagram
 
 Runs **outside** the request path (CLI):
 
-1. Parse **`--seed`**: if the **`clips`** table already has rows, skip seed; else insert demo **`Clip`** rows.
-2. **`Base.metadata.create_all`** + **`SessionLocal`**: load all **`Clip`** rows.
-3. Build one **embedding string** per row (title, description, sport, player, action).
-4. **`embed_texts`** (batched Vertex calls) → **`rebuild_index(embeddings, items)`** in **`vector_store`**, which normalizes vectors, builds **FAISS**, replaces in-memory state, and **`save_vector_index()`** to disk.
+1. Optional **`--seed`**: if the **`clips`** table already has rows, skip seed; else insert demo **`Clip`** rows.
+2. Optional **`--from-input`**: scan **`VIDEO_INPUT_DIR`** (default **`./input`**) recursively for video files (`.mp4`, `.mov`, `.mkv`, …), insert a **`Clip`** per new file (deduped by **`file://…`** URI in **`source_uri`**). Metadata is filename-derived; **`sport`** is set to **`cricket`** for search alignment.
+3. **`Base.metadata.create_all`** + **`SessionLocal`**: load all **`Clip`** rows.
+4. Build one **embedding string** per row (title, description, sport, player, action).
+5. **`embed_texts`** (batched Vertex calls) → **`rebuild_index(embeddings, items)`** in **`vector_store`**, which normalizes vectors, builds **FAISS**, replaces in-memory state, and **`save_vector_index()`** to disk.
 
 **Restart the API** (or redeploy) after ingest so **`load_vector_index()`** runs again and picks up new files.
 
@@ -131,10 +132,11 @@ Environment variables (see [`.env.example`](./.env.example)):
 | `VERTEX_AI_LOCATION` | Region (e.g. `us-central1`) |
 | `VERTEX_GEMINI_MODEL` | Gemini model id (default `gemini-1.5-flash`) |
 | `VERTEX_EMBEDDING_MODEL` | Embedding model (default `text-embedding-004`) |
-| `VERTEX_QUERY_PARSER_ENABLED` | `true`/`false` — disable to force rule-only parsing |
+| `VERTEX_QUERY_PARSER_ENABLED` | `true`/`false` — if `false`, parser returns empty facets (skip LLM) |
 | `DATABASE_URL` | SQLAlchemy URL for Postgres |
 | `CREATE_TABLES_ON_STARTUP` | `true` to `create_all` on boot (handy for demos; prefer Alembic for long-term prod) |
 | `FAISS_INDEX_PATH` / `FAISS_METADATA_PATH` | On-disk index + JSON sidecar |
+| `VIDEO_INPUT_DIR` | Folder of source videos for **`ingest.py --from-input`** (default `./input`) |
 | `CORS_ORIGINS` | Comma-separated allowed origins (empty = no CORS middleware) |
 
 ## Local development
@@ -151,10 +153,14 @@ export GOOGLE_APPLICATION_CREDENTIALS=...   # if not using gcloud ADC
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8080
 ```
 
-**Ingest demo data + build FAISS** (requires Vertex for embeddings):
+Put your video files in **`input/`** (or set **`VIDEO_INPUT_DIR`**). Then ingest and build the index (Vertex required for embeddings):
 
 ```bash
-PYTHONPATH=. python scripts/ingest.py --seed
+# Register files under ./input as clips, then embed + FAISS
+PYTHONPATH=. python scripts/ingest.py --from-input
+
+# Optional: also load demo DB rows if the table is empty
+PYTHONPATH=. python scripts/ingest.py --from-input --seed
 ```
 
 Restart the API (or redeploy) after ingest so it reloads the FAISS files from disk.
@@ -180,7 +186,8 @@ Set `GOOGLE_CLOUD_PROJECT` in your shell or a `.env` file next to `docker-compos
 
 ```bash
 docker compose run --rm -e PYTHONPATH=/app api \
-  python scripts/ingest.py --seed
+  python scripts/ingest.py --from-input
+# Videos on the host should live in ./input (mounted at /app/input)
 ```
 
 ## Google Cloud Run (outline)
@@ -217,7 +224,7 @@ Conversational_Video_Search/
 │   │   └── search.py           # GET /search and /v1/search orchestration
 │   ├── services/
 │   │   ├── __init__.py
-│   │   ├── query_parser.py     # Vertex Gemini JSON facets + rule-based fallback
+│   │   ├── query_parser.py     # Vertex Gemini JSON facets; prompt from prompt/query_parser_prompt.txt
 │   │   ├── retrieval.py        # Merges Postgres + FAISS results, dedupes by clip id
 │   │   ├── ranking.py          # Scores clips (signals + vector + facet bonuses)
 │   │   ├── llm.py              # Vertex Gemini answer / summary over top hits
@@ -235,8 +242,11 @@ Conversational_Video_Search/
 │   └── utils/
 │       ├── __init__.py
 │       └── embeddings.py       # Vertex text embeddings (batch) + L2 normalize helper
+├── input/                      # Drop source videos here; git ignores contents except .gitkeep
+├── prompt/
+│   └── query_parser_prompt.txt # LLM instructions + <<<USER_QUERY>>> placeholder
 ├── scripts/
-│   └── ingest.py               # Optional --seed demo rows; embed clips; write FAISS + JSON
+│   └── ingest.py               # --seed / --from-input; embed clips; write FAISS + JSON
 ├── requirements.txt            # Python dependencies
 ├── Dockerfile                  # Container image (uvicorn, non-root user, FAISS deps)
 ├── docker-compose.yml          # Postgres + API + faiss_data volume
@@ -250,11 +260,11 @@ Conversational_Video_Search/
 | Path | Role |
 |------|------|
 | `app/main.py` | Builds the FastAPI app, wires **lifespan** (logging, Vertex init, FAISS load, optional `create_all`), **CORS** when `CORS_ORIGINS` is set, mounts **health** and **search** routers (`/v1/search` and legacy `/search`), and a top-level **exception** handler that preserves `HTTPException` responses. |
-| `app/config.py` | Single **`get_settings()`** cache: GCP/Vertex, Postgres, FAISS paths, feature flags, CORS, environment name, log level. |
+| `app/config.py` | Single **`get_settings()`** cache: GCP/Vertex, Postgres, **`video_input_dir`**, FAISS paths, feature flags, CORS, environment name, log level. |
 | `app/logging_config.py` | **`configure_logging()`** — attaches a stdout handler and uses `LOG_LEVEL`. |
 | `app/routes/health.py` | **Liveness** (`/health`) and **readiness** (`/ready` runs `SELECT 1` and reports `vertex_configured`). |
 | `app/routes/search.py` | Validates `q`, runs **parse → retrieve → rank → summarize**, returns JSON (`query`, `parsed`, `results`, `summary`). |
-| `app/services/query_parser.py` | Turns natural language into **facets** (Vertex JSON or rules): `sport`, `player`, `team`, `action`, `competition`, `year`, `intent`, `keywords`, plus `raw`. |
+| `app/services/query_parser.py` | Loads **`prompt/query_parser_prompt.txt`**, calls **Vertex** for **nested JSON** (`intent`, `entities`, `filters`) plus **`raw`**. Empty facets if LLM unavailable. |
 | `app/services/retrieval.py` | Calls **`fetch_metadata`** and **`search_vectors`**, concatenates, **dedupes** by stable key (`id` or title/URI). |
 | `app/services/ranking.py` | Assigns each candidate a **`score`** from editorial metrics, **vector_similarity**, and **facet match** bonuses, then sorts descending. |
 | `app/services/llm.py` | Builds a short **Gemini** summary from the top ranked clips; degrades gracefully if Vertex is not configured or the call fails. |
@@ -263,10 +273,10 @@ Conversational_Video_Search/
 | `app/db/base.py` | Shared SQLAlchemy **`Base`** for metadata / migrations. |
 | `app/db/orm.py` | **`Clip`** table: identity, text fields, sport metadata, ranking signals, `source_uri`, timestamps. |
 | `app/db/session.py` | **`engine`** (pool, pre-ping) and **`SessionLocal`** factory; **`get_db`** generator for future dependency injection. |
-| `app/db/postgres.py` | **`fetch_metadata(parsed_query)`** — applies **ILIKE** / year filters when facets exist; returns list of dicts aligned with ranking. |
+| `app/db/postgres.py` | **`fetch_metadata(parsed_query)`** — maps **`entities.players`** (names, teams, action types) and **`filters`** (event_type, video_type, time_range year) to **`Clip`** columns. |
 | `app/db/vector_store.py` | **FAISS** index + JSON sidecar: **`load_vector_index`**, **`search_vectors`**, **`save_vector_index`**, **`rebuild_index`** (ingest). |
 | `app/utils/embeddings.py` | **`embed_text` / `embed_texts`** via Vertex; **`l2_normalize`** for cosine-style search. |
-| `scripts/ingest.py` | CLI: **`--seed`** demo clips (if DB empty), reads all **`Clip`** rows, embeds text, **`rebuild_index`**. |
+| `scripts/ingest.py` | CLI: **`--seed`**, **`--from-input`** (videos under **`VIDEO_INPUT_DIR`**), reads all **`Clip`** rows, embeds text, **`rebuild_index`**. |
 | `requirements.txt` | Pinned/ranged dependencies (FastAPI, SQLAlchemy, FAISS, Vertex SDK, etc.). |
 | `Dockerfile` | Production-style image: install deps, copy `app` + `scripts`, run **uvicorn** on **`PORT`**. |
 | `docker-compose.yml` | **Postgres** + **api** service, shared volume for FAISS files under `/app/data`. |

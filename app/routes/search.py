@@ -1,3 +1,6 @@
+"""Search HTTP API: parse → retrieve → rank → summarize."""
+from __future__ import annotations
+
 import logging
 
 from fastapi import APIRouter, HTTPException, Query
@@ -13,6 +16,7 @@ _log = logging.getLogger(__name__)
 
 @router.get("/search")
 def search(q: str = Query(..., min_length=1, max_length=2000, description="Natural language query")):
+    """Run the full search pipeline; returns structured ``parsed`` for debugging/transparency."""
     try:
         parsed = parse_query(q)
         candidates = retrieve_candidates(parsed)
